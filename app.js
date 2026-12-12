@@ -68,7 +68,12 @@
             let scrollSpyTicking = false;
             let scrollSaveTimer = 0;
             let currentActiveColumnId = null;
-            let searchableTextCache = new WeakMap();
+            let searchRecords = new WeakMap();
+            const directoryByUrl = new Map();
+            const groupCards = new Map();
+            const labelOrder = new Intl.Collator('zh-Hans-CN');
+            const compactLayout = window.matchMedia('(max-width: 980px)');
+            const progressBar = CSS.supports('animation-timeline: scroll()') ? null : document.getElementById('reading-progress');
             let iconObserver;
             let systemThemeListenerBound = false;
             const modalTriggers = new WeakMap();
@@ -231,6 +236,8 @@
             const COMMON_RECOMMENDATION_EXPANDED_LIMIT = 20;
             const fixedCommonIdentifiers = new Set(Array.from(document.querySelectorAll('[data-common-pinned="true"]'), getCardIdentifier));
             const campusCardIdentifiers = new Set(Array.from(document.querySelectorAll('[data-campus] .card'), getCardIdentifier));
+            const starterUrls = ['https://www.deepseek.com/', 'https://www.doubao.com/', 'https://www.kimi.com/',
+                'https://www.cnki.net/', 'https://www.bilibili.com/', 'https://docs.qq.com/', 'https://github.com/', 'https://www.ilovepdf.com/zh-cn'];
             let showAllCommonRecommendations = false;
 
             function getClickCounts() {
@@ -265,56 +272,30 @@
                 return label.trim().replace(/\s+/g, ' ');
             }
 
-            function getCardGroupTitle(card) {
-                return (card.closest('.sub-column')?.querySelector('h3')?.textContent || '').trim();
-            }
-
-            function isCampusServiceCard(card) {
-                return Boolean(card.closest('[data-campus]')) || campusCardIdentifiers.has(getCardIdentifier(card));
-            }
-
             function trackCardClick(card) {
-                if (isCampusServiceCard(card) || fixedCommonIdentifiers.has(getCardIdentifier(card))) return false;
                 const id = getCardIdentifier(card);
-                if (!id) return false;
+                if (!id || isExcluded(id)) return false;
                 const counts = getClickCounts();
                 counts[id] = Math.min((counts[id] || 0) + 1, Number.MAX_SAFE_INTEGER);
                 saveClickCounts(counts);
                 return true;
             }
 
-            function getCardClickCount(card) {
-                if (isCampusServiceCard(card) || fixedCommonIdentifiers.has(getCardIdentifier(card))) return 0;
-                const id = getCardIdentifier(card);
-                if (!id) return 0;
-                const counts = getClickCounts();
-                return counts[id] || 0;
+            function isExcluded(id) {
+                return campusCardIdentifiers.has(id) || fixedCommonIdentifiers.has(id);
             }
 
-            function getFrequentRecommendationCards() {
-                const counts = getClickCounts();
-                const seen = new Set();
-
-                return Array.from(document.querySelectorAll('.card'))
-                    .filter(card => !card.closest('#common-recommendations'))
-                    .filter(card => !isCampusServiceCard(card) && !fixedCommonIdentifiers.has(getCardIdentifier(card)))
-                    .map(card => {
-                        const id = getCardIdentifier(card);
-                        return {
-                            card,
-                            id,
-                            count: id ? counts[id] || 0 : 0
-                        };
-                    })
-                    .filter(item => {
-                        if (!item.id || item.count <= 0 || seen.has(item.id)) {
-                            return false;
-                        }
-
-                        seen.add(item.id);
-                        return true;
-                    })
-                    .sort((a, b) => b.count - a.count || getCardLabel(a.card).localeCompare(getCardLabel(b.card), 'zh-Hans-CN'));
+            // 只对有记录的站点排序。新用户的常用入口逐个替换默认项，避免首次点击后整块收缩。
+            function getFrequentRecommendationCards(counts, favorites) {
+                const ranked = Object.keys(counts)
+                    .filter(id => directoryByUrl.has(id) && !favorites.has(id) && !isExcluded(id))
+                    .sort((a, b) => counts[b] - counts[a] ||
+                        labelOrder.compare(searchRecord(directoryByUrl.get(a)).label, searchRecord(directoryByUrl.get(b)).label));
+                for (const id of starterUrls) {
+                    if (ranked.length + favorites.size >= starterUrls.length) break;
+                    if (directoryByUrl.has(id) && !counts[id] && !favorites.has(id) && !isExcluded(id)) ranked.push(id);
+                }
+                return ranked;
             }
 
             function syncFrequentRecommendationIcon(sourceCard, clone, label) {
@@ -326,7 +307,7 @@
                 img.alt = '';
                 img.dataset.iconSrc = sourceImg.dataset.fallbackApplied ? '' : (sourceImg.dataset.iconSrc || '');
                 img.addEventListener('error', () => applyFallbackIcon(img, label), { once: true });
-                iconObserver?.observe(img);
+                if (!img.dataset.iconSrc.startsWith('icons/')) iconObserver?.observe(img);
             }
 
             function updateCardClickCount(card, clickCount) {
@@ -338,13 +319,14 @@
                     badge.setAttribute('aria-hidden', 'true');
                     card.appendChild(badge);
                 }
-                badge.textContent = String(clickCount);
+                if (badge.textContent !== String(clickCount)) badge.textContent = String(clickCount);
             }
 
             function createFrequentRecommendationCard(sourceCard, clickCount) {
                 const clone = sourceCard.cloneNode(true);
                 const label = getCardLabel(clone);
                 clone.removeAttribute('id');
+                clone.classList.remove('is-hidden');
                 clone.classList.add('frequent-recommendation-card');
                 clone.dataset.frequentClone = 'true';
                 syncFrequentRecommendationIcon(sourceCard, clone, label);
@@ -355,34 +337,43 @@
             }
 
             function renderCommonRecommendations() {
-                if (!commonRecommendationContainer) return;
+                const root = commonRecommendationContainer;
+                if (!root) return;
 
-                const pinnedCards = Array.from(commonRecommendationContainer.querySelectorAll('[data-common-pinned="true"]'));
-                commonRecommendationContainer
-                    .querySelectorAll('.frequent-recommendation-card')
-                    .forEach(card => (card.closest('.card-entry') || card).remove());
-
-                const favoriteUrls = window.PersonalNav?.getFavoriteUrls() || [];
-                const excludedIds = new Set([...favoriteUrls, ...fixedCommonIdentifiers]);
-                let recommendations = getFrequentRecommendationCards().filter(({ id }) => !excludedIds.has(id));
-                if (!recommendations.length) {
-                    const defaults = ['https://www.deepseek.com/', 'https://www.doubao.com/', 'https://www.kimi.com/', 'https://www.cnki.net/', 'https://www.bilibili.com/', 'https://docs.qq.com/', 'https://github.com/', 'https://www.ilovepdf.com/zh-cn'];
-                    const sources = Array.from(document.querySelectorAll('.column .card')).filter(card => !card.closest('#common-recommendations') && !isCampusServiceCard(card) && !excludedIds.has(getCardIdentifier(card)));
-                    recommendations = defaults.map(url => sources.find(card => getCardIdentifier(card) === url)).filter(Boolean).map(card => ({ card, count: 0 }));
-                }
-                const hasMore = favoriteUrls.length + recommendations.length > COMMON_RECOMMENDATION_LIMIT;
+                const counts = getClickCounts();
+                const favorites = new Set(window.PersonalNav?.getFavoriteUrls() || []);
+                const ranked = getFrequentRecommendationCards(counts, favorites);
+                const hasMore = favorites.size + ranked.length > COMMON_RECOMMENDATION_LIMIT;
                 if (!hasMore) showAllCommonRecommendations = false;
                 const limit = showAllCommonRecommendations ? COMMON_RECOMMENDATION_EXPANDED_LIMIT : COMMON_RECOMMENDATION_LIMIT;
-                const automaticSlots = Math.max(0, limit - favoriteUrls.length);
-                recommendations.slice(0, automaticSlots).forEach(({ card, count }) => {
-                    commonRecommendationContainer.appendChild(createFrequentRecommendationCard(card, count));
-                });
+                const urls = [...favorites, ...ranked].slice(0, limit);
+                const previous = new Map(Array.from(root.querySelectorAll('[data-frequent-clone]'), card => [getCardIdentifier(card), card]));
 
-                pinnedCards.forEach(card => {
-                    updateCardClickCount(card, getCardClickCount(card));
-                    commonRecommendationContainer.appendChild(card.closest('.card-entry') || card);
+                // 复用已显示的卡片，只有排序改变才移动节点。两个固定入口始终留在最后。
+                let before = root.firstElementChild;
+                for (const id of urls) {
+                    const source = directoryByUrl.get(id) || window.PersonalNav?.getSource(id);
+                    if (!source) continue;
+                    const count = isExcluded(id) ? 0 : counts[id] || 0;
+                    let card = previous.get(id);
+                    if (!card) {
+                        card = createFrequentRecommendationCard(source, count);
+                    } else {
+                        previous.delete(id);
+                        updateCardClickCount(card, count);
+                    }
+                    card.classList.toggle('favorite-card', favorites.has(id));
+                    const entry = card.closest('.card-entry') || card;
+                    if (entry !== before) root.insertBefore(entry, before);
+                    before = entry.nextElementSibling;
+                }
+                previous.forEach(card => {
+                    const image = card.querySelector('img');
+                    if (image) iconObserver?.unobserve(image);
+                    (card.closest('.card-entry') || card).remove();
                 });
-                window.PersonalNav?.renderPinned(limit);
+                window.PersonalNav?.syncRecommendations();
+                if (document.body.classList.contains('searching')) filterCards(!searchSuggestions.hidden);
                 if (commonRecommendationToggle) {
                     commonRecommendationToggle.hidden = !hasMore;
                     commonRecommendationToggle.setAttribute('aria-expanded', String(showAllCommonRecommendations));
@@ -390,24 +381,6 @@
                         ? translate('refresh.collapseRecommendations', '收起至10个网站')
                         : translate('refresh.expandRecommendations', '展开至20个网站');
                 }
-            }
-
-            function sortDynamicSection(container) {
-                if (!container) return;
-                if (container.id === 'common-recommendations') return;
-
-                const subColumn = container.closest('.sub-column');
-                if (!subColumn) return;
-                const heading = (subColumn.querySelector('h3')?.textContent || '');
-                if (heading.includes('学校') || heading.includes('校园') || heading.includes('私用')) return;
-
-                const cards = Array.from(container.querySelectorAll(':scope > .card, :scope > .card-entry'));
-                const link = entry => entry.matches('.card') ? entry : entry.querySelector('.card');
-                cards.sort((a, b) => {
-                    return getCardClickCount(link(b)) - getCardClickCount(link(a));
-                });
-
-                cards.forEach(card => container.appendChild(card));
             }
 
             function initEmailService() {
@@ -679,13 +652,8 @@
                 applyPalette(storageGet(paletteKey) || 'rose', false);
                 var customBg = storageGet('zz-nav-custom-bg');
                 setCustomBackground(customBg);
-                var savedBg = storageGet(backgroundKey);
-                // 首次访问、无背景或上一版自动迁移的窗边，默认切到本地「山峰」壁纸；只迁移一次，尊重之后的手动选择
-                if (storageGet('zz-nav-bg-default-peak-v2') !== '1' && !customBg && (!savedBg || savedBg === 'none' || savedBg === 'window')) {
-                    savedBg = 'peak';
-                    storageSet(backgroundKey, savedBg);
-                    storageSet('zz-nav-bg-default-peak-v2', '1');
-                }
+                // 保留显式选择的无壁纸与窗边模式，初次访问才采用默认山峰。
+                const savedBg = storageGet(backgroundKey);
                 applyBackground(savedBg || (customBg ? 'custom' : 'peak'), false);
                 var sel = document.getElementById('bg-rotate-mode');
                 if (sel) sel.value = getBgRotateMode();
@@ -762,7 +730,9 @@
                 const panels = Array.from(document.querySelectorAll('#offen-links .sub-column[data-campus]'));
                 if (tabs.length < 2 || panels.length < tabs.length) return;
 
-                function activate(index) {
+                const campusTabKey = 'zz-nav-campus-tab';
+                function activate(index, save = true) {
+                    if (save) storageSet(campusTabKey, String(index));
                     tabs.forEach((tab, i) => {
                         const isActive = i === index;
                         tab.classList.toggle('active', isActive);
@@ -777,6 +747,8 @@
                 }
 
                 tabs.forEach((tab, i) => {
+                    const count = panels[i].querySelectorAll('a.card').length;
+                    tab.dataset.count = String(count);
                     tab.tabIndex = i === 0 ? 0 : -1;
                     tab.addEventListener('click', () => activate(i));
                 });
@@ -792,9 +764,10 @@
 
                 restoreCampusTabs = () => {
                     const activeIndex = Math.max(0, tabs.findIndex(tab => tab.classList.contains('active')));
-                    activate(activeIndex);
+                    activate(activeIndex, false);
                 };
-                restoreCampusTabs();
+                const saved = Number(storageGet(campusTabKey));
+                activate(tabs[saved] ? saved : 0, false);
             }
 
             function setupModuleTabs() {
@@ -853,7 +826,10 @@
 
                 column.classList.remove('search-empty', 'is-filtered-out');
                 column.querySelectorAll('.card.is-hidden').forEach(card => card.classList.remove('is-hidden'));
-                column.querySelectorAll('.sub-column.is-empty').forEach(group => group.classList.remove('is-empty'));
+                for (const group of getSubColumns(column)) {
+                    group.classList.remove('is-empty');
+                    group.removeAttribute('aria-hidden');
+                }
             }
 
             function setSearchFeedback(query, matchCount, moduleCount) {
@@ -875,19 +851,25 @@
                     : LangManager.tReplace('search.noResult', { query });
             }
 
-            function getCardPinyin(card) {
-                const index = window.SEARCH_INDEX;
-                if (!index) return '';
-                const labels = [card.dataset.labelOrig, getCardLabel(card), card.textContent.trim()].filter(Boolean);
-                const parts = [];
-                labels.forEach(label => { if (index[label]) parts.push(index[label]); });
-                return parts.join(' ');
+            // 名称、站点地址和规范化搜索词只读取一次，输入和推荐排序都使用同一份记录。
+            function searchRecord(card, label) {
+                const cached = searchRecords.get(card);
+                if (cached) return cached;
+                label ??= getCardLabel(card);
+                const { labelOrig, tooltip, tooltipOrig } = card.dataset;
+                const url = getCardIdentifier(card);
+                const pinyin = window.SEARCH_INDEX || {};
+                const terms = [label, labelOrig, tooltip, tooltipOrig, url,
+                    pinyin[labelOrig || label]].join(' ').toLowerCase().replace(/\s+/g, '');
+                const record = { label, url, name: label.toLowerCase().replace(/\s+/g, ''), terms };
+                searchRecords.set(card, record);
+                return record;
             }
 
             function getCardCategory(card) {
                 const group = card.closest('.sub-column');
                 if (!group) return '';
-                const heading = group.querySelector('h3');
+                const heading = group.querySelector('h3 [data-i18n]') || group.querySelector('h3');
                 return heading ? heading.textContent.trim() : '';
             }
 
@@ -906,35 +888,51 @@
                 );
             }
 
+            function closeSuggestions() {
+                searchSuggestions.hidden = true;
+                searchInput.setAttribute('aria-expanded', 'false');
+                searchInput.removeAttribute('aria-activedescendant');
+                activeSuggestionIndex = -1;
+                suggestionItems = [];
+            }
+
             function renderSuggestions(cards, query) {
                 if (!searchSuggestions) return;
-                searchSuggestions.innerHTML = '';
-                suggestionItems = [];
-                activeSuggestionIndex = -1;
+                closeSuggestions();
+                searchSuggestions.replaceChildren();
+                if (!query || !cards.length) return;
 
-                if (!query || !cards.length) {
-                    searchSuggestions.hidden = true;
-                    return;
+                const favorites = new Set(window.PersonalNav?.getFavoriteUrls() || []);
+                // 完整名称、开头、名称片段、说明或拼音依次排列，同一档优先展示收藏。
+                const groups = Array.from({ length: 4 }, () => ({ starred: [], other: [] }));
+                const needle = query.toLowerCase().replace(/\s+/g, '');
+                for (const card of cards) {
+                    const { name, url } = searchRecord(card);
+                    const rank = name === needle ? 0 : name.startsWith(needle) ? 1 : name.includes(needle) ? 2 : 3;
+                    const bucket = favorites.has(url) ? groups[rank].starred : groups[rank].other;
+                    if (bucket.length < 8) bucket.push(card);
                 }
-
-                const seen = new Set();
-                const unique = cards.filter(card => {
-                    const key = getCardIdentifier(card) + '|' + getCardLabel(card);
-                    if (seen.has(key)) return false;
-                    seen.add(key);
-                    return true;
-                });
-                const limit = Math.min(unique.length, 8);
-                for (let i = 0; i < limit; i += 1) {
-                    const card = unique[i];
-                    const label = getCardLabel(card);
+                const suggestions = groups.flatMap(group => group.starred.concat(group.other)).slice(0, 8);
+                const fragment = document.createDocumentFragment();
+                for (const [i, card] of suggestions.entries()) {
+                    const { label, url } = searchRecord(card);
                     const category = getCardCategory(card);
                     const item = document.createElement('button');
                     item.type = 'button';
                     item.className = 'search-suggestion';
                     item.setAttribute('role', 'option');
                     item.setAttribute('aria-selected', 'false');
-                    item.dataset.url = card.getAttribute('href') || '';
+                    item.id = 'suggestion-' + i;
+                    item.tabIndex = -1;
+                    item.dataset.url = url;
+                    const img = document.createElement('img');
+                    const source = card.querySelector('img');
+                    img.alt = '';
+                    img.width = img.height = 22;
+                    img.referrerPolicy = 'no-referrer';
+                    img.addEventListener('error', () => applyFallbackIcon(img, label), { once: true });
+                    const icon = source?.getAttribute('src');
+                    img.src = icon && icon !== 'site-placeholder.svg' ? icon : createFallbackIcon(label);
 
                     const name = document.createElement('span');
                     name.className = 'suggestion-name';
@@ -942,29 +940,37 @@
 
                     const badge = document.createElement('span');
                     badge.className = 'suggestion-category';
-                    // 常用推荐里的克隆卡片，其分区标题是管理文字，缩短为更有意义的标签
-                    badge.textContent = /常用推荐|管理收藏/.test(category) ? '收藏' : category;
+                    badge.textContent = category;
 
                     const arrow = document.createElement('span');
                     arrow.className = 'suggestion-arrow';
                     arrow.setAttribute('aria-hidden', 'true');
                     arrow.textContent = '↵';
 
-                    item.append(name, badge, arrow);
+                    item.append(img, name);
+                    if (favorites.has(item.dataset.url)) item.append(createSvgIcon('star', 'suggestion-star'));
+                    item.append(badge, arrow);
                     item.addEventListener('click', () => {
                         rememberSearchTerm(query);
+                        const tracked = trackCardClick(card);
                         window.open(item.dataset.url, '_blank', 'noopener');
+                        searchInput.value = '';
+                        clearSearchFilter();
+                        if (tracked) renderCommonRecommendations();
                     });
                     item.addEventListener('mousedown', event => event.preventDefault());
-                    searchSuggestions.appendChild(item);
+                    fragment.appendChild(item);
                     suggestionItems.push(item);
                 }
+                searchSuggestions.append(fragment);
                 searchSuggestions.hidden = false;
+                searchInput.setAttribute('aria-expanded', 'true');
             }
 
             function setActiveSuggestion(index) {
                 if (!suggestionItems.length) return;
                 activeSuggestionIndex = (index + suggestionItems.length) % suggestionItems.length;
+                searchInput.setAttribute('aria-activedescendant', suggestionItems[activeSuggestionIndex].id);
                 suggestionItems.forEach((item, i) => {
                     const active = i === activeSuggestionIndex;
                     item.classList.toggle('is-active', active);
@@ -980,71 +986,58 @@
                 setSearchFeedback('', 0, 0);
                 renderSuggestions([], '');
                 restoreModuleTabs();
+                requestActiveSectionUpdate();
             }
 
-            function filterCards() {
+            function filterCards(showSuggestions = true) {
                 const rawQuery = searchInput?.value.trim() || '';
-                const query = rawQuery.toLowerCase();
-
+                const query = rawQuery.toLowerCase().replace(/\s+/g, '');
                 if (!query) {
                     clearSearchFilter();
                     return;
                 }
 
-                let totalVisible = 0;
                 const matchedUrls = new Set();
                 const matchedColumns = [];
                 const matchedCards = [];
                 document.body.classList.add('searching');
 
-                columns.forEach(column => {
-                    let columnVisible = 0;
-
-                    getSubColumns(column).forEach(group => {
-                        let groupVisible = 0;
-                        group.setAttribute('aria-hidden', 'false');
-
-                        group.querySelectorAll('.card').forEach(card => {
-                            let searchableText = searchableTextCache.get(card);
-                            if (searchableText === undefined) {
-                                searchableText = [card.textContent, card.dataset.tooltip,
-                                    card.getAttribute('aria-label'), card.dataset.labelOrig,
-                                    card.dataset.tooltipOrig, card.getAttribute('href'),
-                                    getCardPinyin(card)].join(' ').toLowerCase().replace(/\s+/g, '');
-                                searchableTextCache.set(card, searchableText);
-                            }
-                            const isMatch = searchableText.includes(query.replace(/\s+/g, ''));
-
-                            card.classList.toggle('is-hidden', !isMatch);
-                            if (isMatch) {
-                                groupVisible += 1;
-                                columnVisible += 1;
-                                matchedUrls.add(getCardIdentifier(card));
-                                matchedCards.push(card);
-                            }
-                        });
-
-                        group.classList.toggle('is-empty', groupVisible === 0);
-                    });
-
-                    column.classList.remove('search-empty');
-                    column.classList.toggle('is-filtered-out', columnVisible === 0);
-                    if (columnVisible > 0) {
-                        totalVisible += columnVisible;
-                        matchedColumns.push(column);
+                for (const column of columns) {
+                    const before = matchedCards.length;
+                    for (const group of getSubColumns(column)) {
+                        // 常用推荐仅搜索自定义网址和固定项。其余站点在原分类中显示一次。
+                        const common = group === commonRecommendationContainer.parentElement;
+                        const cards = common ? group.querySelectorAll('a.card') : groupCards.get(group);
+                        const start = matchedCards.length;
+                        for (const card of cards) {
+                            const { terms, url: id } = searchRecord(card);
+                            if (!terms.includes(query)) continue;
+                            if (matchedUrls.has(id) || (common && card.dataset.frequentClone && directoryByUrl.has(id))) continue;
+                            matchedUrls.add(id);
+                            matchedCards.push(card);
+                        }
+                        // 完全不匹配的分组一次隐藏，跳过其中数十张卡片的样式更新。
+                        const found = matchedCards.length > start;
+                        if (found) {
+                            const hits = new Set(matchedCards.slice(start));
+                            for (const card of cards) card.classList.toggle('is-hidden', !hits.has(card));
+                        }
+                        group.classList.toggle('is-empty', !found);
+                        if (group.ariaHidden !== String(!found)) group.setAttribute('aria-hidden', String(!found));
                     }
-                });
+                    const found = matchedCards.length !== before;
+                    column.classList.toggle('is-filtered-out', !found);
+                    if (found) matchedColumns.push(column);
+                }
 
                 navLinks.forEach(link => {
                     const target = document.getElementById(link.dataset.target);
                     link.classList.toggle('search-filtered-out', Boolean(target?.classList.contains('is-filtered-out')));
                 });
-
-                totalVisible = matchedUrls.size;
-                document.body.classList.toggle('search-has-results', totalVisible > 0);
-                document.body.classList.toggle('search-no-results', totalVisible === 0);
-                setSearchFeedback(rawQuery, totalVisible, matchedColumns.length);
-                renderSuggestions(matchedCards, rawQuery);
+                document.body.classList.toggle('search-has-results', matchedCards.length > 0);
+                document.body.classList.toggle('search-no-results', !matchedCards.length);
+                setSearchFeedback(rawQuery, matchedCards.length, matchedColumns.length);
+                if (showSuggestions) renderSuggestions(matchedCards, rawQuery);
 
                 const active = document.querySelector('.column.active');
                 if (matchedColumns.length && (!active || active.classList.contains('is-filtered-out'))) {
@@ -1069,6 +1062,16 @@
                     link.classList.toggle('active', isActive);
                     if (isActive) link.setAttribute('aria-current', 'location');
                     else link.removeAttribute('aria-current');
+                    if (isActive && compactLayout.matches && link.closest('header.nav-main') && !document.body.classList.contains('searching')) {
+                        // 只滚动固定顶栏的横向列表，确保窄屏能看到当前分类。
+                        requestAnimationFrame(() => {
+                            const nav = link.parentElement;
+                            const view = nav.getBoundingClientRect();
+                            const item = link.getBoundingClientRect();
+                            if (item.left < view.left) nav.scrollLeft += item.left - view.left;
+                            else if (item.right > view.right) nav.scrollLeft += item.right - view.right;
+                        });
+                    }
                 });
             }
 
@@ -1095,22 +1098,20 @@
 
             function updateActiveSectionFromScroll() {
                 const threshold = Math.min(window.innerHeight * 0.35, 260);
-                const visibleColumns = columns.filter(column => !column.classList.contains('is-filtered-out'));
-                let current = visibleColumns[0];
-
-                if (!current) {
-                    return;
+                let current;
+                for (const column of columns) {
+                    if (column.classList.contains('is-filtered-out')) continue;
+                    if (current && column.getBoundingClientRect().top > threshold) break;
+                    current = column;
                 }
-
-                visibleColumns.forEach(column => {
-                    if (column.getBoundingClientRect().top <= threshold) {
-                        current = column;
-                    }
-                });
-
-                if (current?.id) {
-                    markActiveColumn(current.id);
+                // 旧浏览器仅更新进度条自身，避免修改整页继承的 CSS 变量。
+                if (progressBar) {
+                    const max = document.documentElement.scrollHeight - window.innerHeight;
+                    const progress = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+                    progressBar.style.transform = 'scaleX(' + progress + ')';
                 }
+                updateScrollButton();
+                if (current) markActiveColumn(current.id);
             }
 
             function requestActiveSectionUpdate() {
@@ -1667,7 +1668,12 @@
                     entries.forEach(({ target: img, isIntersecting }) => {
                         if (!isIntersecting) return;
                         iconObserver.unobserve(img);
-                        if (img.dataset.iconSrc) img.src = img.dataset.iconSrc;
+                        const src = img.dataset.iconSrc;
+                        if (src && !img.dataset.fallbackApplied) {
+                            img.src = src;
+                        } else if (!src && (!img.hasAttribute('src') || img.getAttribute('src') === 'site-placeholder.svg')) {
+                            applyFallbackIcon(img, getCardLabel(img.closest('.card')));
+                        }
                     });
                 }, { rootMargin: '160px' });
                 document.querySelectorAll('.card').forEach(card => {
@@ -1678,6 +1684,8 @@
                     card.appendChild(labelSpan);
                     textNodes.forEach(node => node.remove());
                     const label = labelSpan.textContent;
+                    const { url: id } = searchRecord(card, label);
+                    if (!directoryByUrl.has(id)) directoryByUrl.set(id, card);
                     card.setAttribute('aria-label', card.dataset.tooltip ? `${label}：${card.dataset.tooltip}` : label);
                     card.title = card.dataset.tooltip || label;
                     const detail = document.createElement('span');
@@ -1694,9 +1702,11 @@
                     img.alt = '';
                     img.decoding = 'async';
                     img.referrerPolicy = 'no-referrer';
-                    img.src = createFallbackIcon(label);
+                    // 可视区域附近才加载图标，失败时再生成字形。
                     img.addEventListener('error', () => applyFallbackIcon(img, label), { once: true });
-                    iconObserver.observe(img);
+                    // 本地图标交给浏览器原生懒加载，隐藏标签里的工具也能直接在搜索联想中显示。
+                    if (img.dataset.iconSrc?.startsWith('icons/')) img.src = img.dataset.iconSrc;
+                    else iconObserver.observe(img);
                 });
             }
 
@@ -1778,9 +1788,23 @@
             }
 
             function bindEvents() {
+                // 小屏把快捷操作收进原有顶栏，给卡片和星标留出完整的触摸区域。
+                const contact = document.getElementById('open-contact-modal');
+                const shortcut = document.getElementById('create-desktop-shortcut');
+                function positionQuickActions() {
+                    if (compactLayout.matches) {
+                        document.querySelector('.top-bar-actions').prepend(shortcut, contact);
+                        document.querySelector('header.nav-main').append(scrollTopBtn);
+                    } else {
+                        content.before(shortcut, contact, scrollTopBtn);
+                    }
+                }
+                if (compactLayout.matches) positionQuickActions();
+                compactLayout.addEventListener('change', positionQuickActions);
+
                 const handleCardVisit = e => {
                     if ((e.type === 'click' && e.button !== 0) || (e.type === 'auxclick' && e.button !== 1)) return;
-                    const card = e.target.closest('a.card');
+                    const card = e.target.closest('a.card, a.favorite-link');
                     if (!card || !trackCardClick(card)) return;
                     window.setTimeout(renderCommonRecommendations, 0);
                 };
@@ -1870,14 +1894,23 @@
                         tab.setAttribute('aria-pressed', 'true');
                         activeEngine = tab.dataset.engine || activeEngine;
                         if (searchInput && tab.dataset.placeholder) {
-                            searchInput.placeholder = `${tab.dataset.placeholder}，输入同时筛选站内网站`;
+                            searchInput.placeholder = tab.dataset.placeholder;
                         }
                         searchInput?.focus();
                     });
                 });
 
-                searchInput?.addEventListener('input', filterCards);
+                let compositionFrame;
+                searchInput?.addEventListener('compositionend', () => {
+                    compositionFrame = requestAnimationFrame(() => filterCards());
+                });
+                searchInput?.addEventListener('input', event => {
+                    if (event.isComposing) return;
+                    cancelAnimationFrame(compositionFrame);
+                    filterCards();
+                });
                 searchInput?.addEventListener('keydown', event => {
+                    if (event.isComposing || event.keyCode === 229) return;
                     if (event.key === 'ArrowDown' && suggestionItems.length) {
                         event.preventDefault();
                         setActiveSuggestion(activeSuggestionIndex + 1);
@@ -1885,29 +1918,20 @@
                     }
                     if (event.key === 'ArrowUp' && suggestionItems.length) {
                         event.preventDefault();
-                        setActiveSuggestion(activeSuggestionIndex - 1);
+                        setActiveSuggestion(activeSuggestionIndex < 0 ? suggestionItems.length - 1 : activeSuggestionIndex - 1);
                         return;
                     }
                     if (event.key === 'Enter') {
                         event.preventDefault();
-                        if (activeSuggestionIndex >= 0 && suggestionItems[activeSuggestionIndex]) {
-                            const url = suggestionItems[activeSuggestionIndex].dataset.url;
-                            if (url) {
-                                rememberSearchTerm(searchInput.value.trim());
-                                window.open(url, '_blank', 'noopener');
-                                return;
-                            }
+                        if (suggestionItems[activeSuggestionIndex]) {
+                            suggestionItems[activeSuggestionIndex].click();
+                            return;
                         }
                         performExternalSearch();
                     }
                     if (event.key === 'Escape') {
-                        if (searchSuggestions && !searchSuggestions.hidden && activeSuggestionIndex >= 0) {
-                            setActiveSuggestion(-1);
-                            suggestionItems.forEach(item => {
-                                item.classList.remove('is-active');
-                                item.setAttribute('aria-selected', 'false');
-                            });
-                            activeSuggestionIndex = -1;
+                        if (searchSuggestions && !searchSuggestions.hidden) {
+                            closeSuggestions();
                             return;
                         }
                         searchInput.value = '';
@@ -1916,10 +1940,8 @@
                 });
 
                 document.addEventListener('click', event => {
-                    if (searchSuggestions && !searchSuggestions.hidden && !searchSuggestions.contains(event.target) && event.target !== searchInput) {
-                        searchSuggestions.hidden = true;
-                        suggestionItems.forEach(item => item.classList.remove('is-active'));
-                        activeSuggestionIndex = -1;
+                    if (!searchSuggestions.hidden && !searchSuggestions.contains(event.target) && event.target !== searchInput) {
+                        closeSuggestions();
                     }
                 });
 
@@ -1938,8 +1960,8 @@
                 function saveScrollPosition() {
                     try { sessionStorage.setItem('zz-nav-scroll', window.scrollY); } catch {}
                 }
+                window.addEventListener('resize', requestActiveSectionUpdate);
                 window.addEventListener('scroll', () => {
-                    updateScrollButton();
                     requestActiveSectionUpdate();
                     window.clearTimeout(scrollSaveTimer);
                     scrollSaveTimer = window.setTimeout(saveScrollPosition, 180);
@@ -2004,9 +2026,16 @@
                 initEmailService();
                 enhanceCards();
                 setupDirectory();
+                for (const column of columns) {
+                    for (const group of getSubColumns(column)) {
+                        groupCards.set(group, Array.from(group.querySelectorAll('a.card')));
+                    }
+                }
                 setupModuleTabs();
                 setupCampusTabs();
-                renderCommonRecommendations();
+                document.addEventListener('DOMContentLoaded', () => {
+                    if (!window.PersonalNav) renderCommonRecommendations();
+                }, { once: true });
                 searchHistoryItems = loadSearchHistory();
                 renderSearchHistory();
                 const customBgInput = document.getElementById('custom-bg-input');
@@ -2019,7 +2048,6 @@
                 bindEvents();
                 setActiveColumn(activeColumn()?.id || 'offen-links', false);
                 updateSidebarToggle();
-                updateScrollButton();
                 updateActiveSectionFromScroll();
                 updateCountdown();
                 window.setInterval(updateCountdown, 60000);
@@ -2053,8 +2081,7 @@
 
             window.DirectoryTools = {
                 openSettings: openSettingsModal,
-                cloneCard: createFrequentRecommendationCard,
-                getClickCount: getCardClickCount,
+                sources: directoryByUrl,
                 refreshRecommendations: renderCommonRecommendations,
                 setCustomBackground,
                 applyBackground
@@ -2068,14 +2095,18 @@
 
             /* 语言切换时更新动态元素 */
             window.addEventListener('langchange', function() {
-                searchableTextCache = new WeakMap();
+                searchRecords = new WeakMap();
                 updateSidebarToggle();
                 initTheme();
                 applyPalette(activePaletteChoice, false);
                 applyBackground(activeBackgroundChoice, false);
                 updateCountdown();
                 renderSearchHistory();
-                renderCommonRecommendations();
+                // 动态副本不参与卡片翻译，只在语言切换时重建。
+                commonRecommendationContainer.querySelectorAll('[data-frequent-clone]').forEach(card => {
+                    iconObserver.unobserve(card.querySelector('img'));
+                    (card.closest('.card-entry') || card).remove();
+                });
                 document.querySelectorAll('.card').forEach(card => {
                     const label = getCardLabel(card);
                     card.setAttribute('aria-label', card.dataset.tooltip ? `${label}：${card.dataset.tooltip}` : label);
@@ -2090,6 +2121,6 @@
                 });
                 setupModuleTabs();
                 updateDirectoryLabels();
-                if (searchInput?.value.trim()) filterCards();
+                renderCommonRecommendations();
             });
         })();

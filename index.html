@@ -13,23 +13,17 @@
 <link rel="stylesheet" href="styles.css?v=webp-wallpapers-2">
 <link rel="stylesheet" href="refinement.css?v=unified-choice-edges-1">
 <link rel="stylesheet" href="personal.css?v=recommendation-counts-2">
-<link rel="stylesheet" href="beauty.css?v=tabs-responsive-2">
+<link rel="stylesheet" href="beauty.css?v=smooth-1">
+<link rel="stylesheet" href="liquid-glass-enhance.css?v=5">
 <script>
 /* 首屏反闪烁：在页面渲染前尽早确定壁纸与主题，避免先闪默认图再跳到用户选择 */
 (function () {
     try {
         var root = document.documentElement;
         var get = function (k) { return localStorage.getItem(k); };
-        var set = function (k, v) { localStorage.setItem(k, v); };
 
         var saved = get('zz-nav-background-mode');
         var custom = get('zz-nav-custom-bg');
-        // 与 app.js 的「首次访问 / 无背景 / 旧窗边」迁移保持一致
-        if (get('zz-nav-bg-default-peak-v2') !== '1' && !custom && (!saved || saved === 'none' || saved === 'window')) {
-            saved = 'peak';
-            set('zz-nav-background-mode', 'peak');
-            set('zz-nav-bg-default-peak-v2', '1');
-        }
         if (custom) {
             root.style.setProperty('--custom-background-image', 'url("' + custom + '")');
             root.dataset.hasCustomBg = 'true';
@@ -78,6 +72,7 @@ s.parentNode.insertBefore(hm, s);
 
 </head>
 <body>
+<div id="reading-progress" aria-hidden="true"></div>
 <a class="skip-link" href="#search-input" data-i18n="refresh.skip">跳到搜索</a>
 <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
   <!-- Icons adapted from Lucide static SVGs (ISC). -->
@@ -1085,7 +1080,7 @@ s.parentNode.insertBefore(hm, s);
 </div>
 <div id="search-bar">
 <svg class="svg-icon search-leading-icon" aria-hidden="true"><use href="#icon-search"></use></svg>
-<input type="text" id="search-input" placeholder="输入关键字后按回车搜索" aria-label="搜索框" data-i18n-placeholder="search.placeholder">
+<input type="text" id="search-input" placeholder="输入关键字后按回车搜索" aria-label="搜索框" data-i18n-placeholder="search.placeholder" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-suggestions">
 <button id="search-button" type="button" aria-label="执行搜索"><svg class="svg-icon" aria-hidden="true" focusable="false"><use href="#icon-search"></use></svg></button>
 </div>
 <div id="search-suggestions" class="search-suggestions" role="listbox" aria-label="站内匹配结果" hidden></div>
@@ -1139,12 +1134,12 @@ s.parentNode.insertBefore(hm, s);
 <div class="sub-column" data-campus>
 <h3><svg class="svg-icon" aria-hidden="true" focusable="false"><use href="#icon-tools"></use></svg> <span data-i18n="section.campusTools">校园工具</span></h3>
 <div class="card-container" id="campus-tools-panel">
-<a class="card" data-tooltip="党课学习备考资料" href="dzzs.html" target="_blank" rel="noopener noreferrer"><img src="site-placeholder.svg" width="32" height="32" data-icon-src="https://www.hrbcu.edu.cn/favicon.ico" alt="党课学习" loading="lazy" decoding="async" referrerpolicy="no-referrer">党课学习备考<span class="badge-new">NEW</span></a>
-<a class="card" data-tooltip="名牌制作工具" href="nameplate.html" target="_blank" rel="noopener noreferrer"><img src="site-placeholder.svg" width="32" height="32" data-icon-src="https://www.hrbcu.edu.cn/favicon.ico" alt="名牌工具" loading="lazy" decoding="async" referrerpolicy="no-referrer">名牌工具</a>
-<a class="card" data-tooltip="离线 PDF 工具箱" href="pdf-tools.html" target="_blank" rel="noopener noreferrer"><img src="site-placeholder.svg" width="32" height="32" data-icon-src="https://www.hrbcu.edu.cn/favicon.ico" alt="PDF工具" loading="lazy" decoding="async" referrerpolicy="no-referrer">离线PDF工具箱</a>
-<a class="card" data-tooltip="导师津贴整理与表格汇总" href="mentor-allowance.html" target="_blank" rel="noopener noreferrer"><img src="site-placeholder.svg" width="32" height="32" data-icon-src="https://www.hrbcu.edu.cn/favicon.ico" alt="导师津贴汇总" loading="lazy" decoding="async" referrerpolicy="no-referrer">导师津贴汇总<span class="badge-new">NEW</span></a>
-<a class="card" data-tooltip="学生档案模板生成器" href="student-archive.html" target="_blank" rel="noopener noreferrer"><img src="site-placeholder.svg" width="32" height="32" data-icon-src="https://www.hrbcu.edu.cn/favicon.ico" alt="档案模板生成" loading="lazy" decoding="async" referrerpolicy="no-referrer">档案模板生成<span class="badge-new">NEW</span></a>
-<a class="card" data-tooltip="硕博奖学金名额分配测算工具" href="scholarship-allocator/index.html" target="_blank" rel="noopener noreferrer"><img src="site-placeholder.svg" width="32" height="32" data-icon-src="https://www.hrbcu.edu.cn/favicon.ico" alt="奖学金名额" loading="lazy" decoding="async" referrerpolicy="no-referrer">硕博奖学金名额<span class="badge-new">NEW</span></a>
+<a class="card" data-tooltip="党课学习备考资料" href="dzzs.html" target="_blank" rel="noopener noreferrer"><img src="site-placeholder.svg" width="32" height="32" data-icon-src="icons/study.svg" alt="党课学习" loading="lazy" decoding="async" referrerpolicy="no-referrer">党课学习备考<span class="badge-new">NEW</span></a>
+<a class="card" data-tooltip="名牌制作工具" href="nameplate.html" target="_blank" rel="noopener noreferrer"><img src="site-placeholder.svg" width="32" height="32" data-icon-src="icons/nameplate.svg" alt="名牌工具" loading="lazy" decoding="async" referrerpolicy="no-referrer">名牌工具</a>
+<a class="card" data-tooltip="离线 PDF 工具箱" href="pdf-tools.html" target="_blank" rel="noopener noreferrer"><img src="site-placeholder.svg" width="32" height="32" data-icon-src="icons/pdf.svg" alt="PDF工具" loading="lazy" decoding="async" referrerpolicy="no-referrer">离线PDF工具箱</a>
+<a class="card" data-tooltip="导师津贴整理与表格汇总" href="mentor-allowance.html" target="_blank" rel="noopener noreferrer"><img src="site-placeholder.svg" width="32" height="32" data-icon-src="icons/allowance.svg" alt="导师津贴汇总" loading="lazy" decoding="async" referrerpolicy="no-referrer">导师津贴汇总<span class="badge-new">NEW</span></a>
+<a class="card" data-tooltip="学生档案模板生成器" href="student-archive.html" target="_blank" rel="noopener noreferrer"><img src="site-placeholder.svg" width="32" height="32" data-icon-src="icons/archive.svg" alt="档案模板生成" loading="lazy" decoding="async" referrerpolicy="no-referrer">档案模板生成<span class="badge-new">NEW</span></a>
+<a class="card" data-tooltip="硕博奖学金名额分配测算工具" href="scholarship-allocator/index.html" target="_blank" rel="noopener noreferrer"><img src="site-placeholder.svg" width="32" height="32" data-icon-src="icons/scholarship.svg" alt="奖学金名额" loading="lazy" decoding="async" referrerpolicy="no-referrer">硕博奖学金名额<span class="badge-new">NEW</span></a>
 
 </div>
 </div>
@@ -2233,8 +2228,8 @@ s.parentNode.insertBefore(hm, s);
 </main>
 <script>if (typeof LangManager !== "undefined") LangManager.init();</script>
 <script src="search-index.js?v=campus-tabs-1"></script>
-<script src="app.js?v=campus-tabs-1"></script>
-<script src="personal.js?v=recommendation-counts-2"></script>
+<script src="app.js?v=smooth-1"></script>
+<script src="personal.js?v=smooth-1"></script>
 <script src="wallpaper.js?v=1"></script>
 <script>
 /* 初始化语言管理器 */
@@ -2244,24 +2239,6 @@ if (typeof LangManager !== 'undefined') {
         if (btn) btn.addEventListener('click', function() { LangManager.toggle(); });
     });
 }
-
-/* 阅读进度：轻量更新，不参与布局计算 */
-(function () {
-    var root = document.documentElement;
-    var frame = 0;
-    function update() {
-        frame = 0;
-        var max = root.scrollHeight - window.innerHeight;
-        var progress = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
-        root.style.setProperty('--scroll-progress', progress.toFixed(4));
-    }
-    function schedule() {
-        if (!frame) frame = window.requestAnimationFrame(update);
-    }
-    window.addEventListener('scroll', schedule, { passive: true });
-    window.addEventListener('resize', schedule);
-    update();
-})();
 </script>
 </body>
 </html>

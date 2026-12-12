@@ -9,7 +9,8 @@
   const list = document.getElementById('favorite-list');
   const results = document.getElementById('favorite-results');
   const status = document.getElementById('favorite-status');
-  const sources = new Map();
+  const sources = new Map(window.DirectoryTools.sources);
+  const sourceStars = new Map();
   const favoriteKey = 'zz-nav-favorites';
   const glassKey = 'zz-nav-glass-mode';
   const t = key => LangManager.t('personal.' + key);
@@ -47,9 +48,6 @@
       state.custom = (Array.isArray(saved.custom) ? saved.custom : []).filter(item => typeof item?.name === 'string' && typeof item?.url === 'string' && safeUrl(item.url) === item.url).slice(0, 100);
     }
   } catch {}
-  document.querySelectorAll('a.card:not([data-frequent-clone])').forEach(card => {
-    if (!sources.has(card.getAttribute('href'))) sources.set(card.getAttribute('href'), card);
-  });
   function customSource(item) {
     if (sources.has(item.url)) return;
     const card = node('a', 'card');
@@ -63,45 +61,34 @@
   }
   state.custom.forEach(customSource);
   state.urls = state.urls.filter(url => sources.has(url));
-  function syncCardStars() {
-    const favorites = new Set(state.urls);
-    document.querySelectorAll('.card-favorite-toggle').forEach(button => {
-      const active = favorites.has(button.dataset.favoriteUrl);
-      const text = (active ? t('remove') : t('add')) + '：' + label(button.parentElement.querySelector('.card'));
-      if (button.getAttribute('aria-pressed') !== String(active)) button.setAttribute('aria-pressed', String(active));
-      if (button.title !== text) { button.title = text; button.setAttribute('aria-label', text); }
-    });
+  function syncStar(button, active) {
+    const text = (active ? t('remove') : t('add')) + '：' + label(button.parentElement.querySelector('.card'));
+    if (button.getAttribute('aria-pressed') !== String(active)) button.setAttribute('aria-pressed', String(active));
+    if (button.title !== text) { button.title = text; button.setAttribute('aria-label', text); }
   }
-  function enhanceCardFavorites() {
-    document.querySelectorAll('.card-container > a.card').forEach(card => {
+  function enhanceCardFavorites(root) {
+    root.querySelectorAll('.card-container > a.card').forEach(card => {
       const entry = node('div', 'card-entry');
       card.before(entry); entry.append(card);
       const button = node('button', 'card-favorite-toggle');
-      button.type = 'button'; button.dataset.favoriteUrl = card.getAttribute('href'); button.append(icon('star'));
+      const url = card.getAttribute('href');
+      button.type = 'button'; button.dataset.favoriteUrl = url; button.append(icon('star'));
       entry.append(button);
+      if (!container.contains(card)) {
+        if (!sourceStars.has(url)) sourceStars.set(url, []);
+        sourceStars.get(url).push(button);
+        syncStar(button, state.urls.includes(url));
+      }
     });
-    syncCardStars();
   }
   function getFavoriteUrls() {
     return state.urls.filter(url => sources.get(url)?.dataset.commonPinned !== 'true');
   }
-  function renderPinned(limit = 10) {
-    container.querySelectorAll('.favorite-card').forEach(card => (card.closest('.card-entry') || card).remove());
-    const favorites = new Set(getFavoriteUrls());
-    container.querySelectorAll('.card').forEach(card => card.classList.toggle('is-favorite-duplicate', favorites.has(card.getAttribute('href'))));
-    const fragment = document.createDocumentFragment();
-    getFavoriteUrls().slice(0, limit).forEach(url => {
-      const source = sources.get(url);
-      if (!source) return;
-      const card = window.DirectoryTools.cloneCard(source, window.DirectoryTools.getClickCount(source));
-      delete card.dataset.commonPinned;
-      card.classList.remove('is-favorite-duplicate');
-      card.classList.add('favorite-card');
-      card.querySelectorAll('.favorite-pin').forEach(el => el.remove());
-      fragment.append(card);
+  function syncRecommendations() {
+    enhanceCardFavorites(container);
+    container.querySelectorAll('.card-favorite-toggle').forEach(button => {
+      syncStar(button, state.urls.includes(button.dataset.favoriteUrl));
     });
-    container.prepend(fragment);
-    enhanceCardFavorites();
   }
   function selectSection(section) {
     const target = panels.some(panel => panel.dataset.settingsPanel === section) ? section : tabs.find(tab => tab.getAttribute('aria-selected') === 'true')?.dataset.settingsTab || 'appearance';
@@ -110,6 +97,7 @@
       tab.setAttribute('aria-selected', String(selected)); tab.tabIndex = selected ? 0 : -1;
     });
     panels.forEach(panel => { panel.hidden = panel.dataset.settingsPanel !== target; });
+    if (target === 'favorites') { renderList(); renderPicker(); }
     settings.querySelector('.modal-content').scrollTop = 0;
   }
   tabs.forEach((tab, index) => {
@@ -140,10 +128,12 @@
   }, { root: settings.querySelector('.modal-content'), rootMargin: '80px' });
   settings.querySelectorAll('[data-preview-pending]').forEach(preview => previewObserver.observe(preview));
   function setStatus(message) { status.textContent = message; }
-  function save(message) {
+  function save(message, changedUrl) {
     const saved = write(favoriteKey, JSON.stringify({ version: 1, ...state }));
     setStatus(saved ? message : (LangManager.getLang() === 'en' ? 'Changes are active, but this browser could not save them.' : '更改已生效，但当前浏览器未能保存。'));
-    window.DirectoryTools.refreshRecommendations(); renderList(); renderPicker();
+    sourceStars.get(changedUrl)?.forEach(button => syncStar(button, state.urls.includes(changedUrl)));
+    window.DirectoryTools.refreshRecommendations();
+    if (settings.classList.contains('show')) { renderList(); renderPicker(); }
   }
   function actionButton(action, text, symbol) {
     const button = node('button', 'favorite-row-action');
@@ -158,7 +148,9 @@
     state.urls.forEach((url, index) => {
       const row = node('li', 'favorite-row'); row.dataset.favoriteUrl = url;
       const info = node('div', 'favorite-row-info');
-      info.append(node('strong', '', label(sources.get(url))), node('small', '', domain(url)));
+      const link = node('a', 'favorite-link', label(sources.get(url)));
+      link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+      info.append(link, node('small', '', domain(url)));
       const actions = node('div', 'favorite-row-actions');
       const up = actionButton('up', t('up'), 'arrow-up'); up.disabled = index === 0;
       const down = actionButton('down', t('down'), 'arrow-up'); down.classList.add('favorite-down'); down.disabled = index === state.urls.length - 1;
@@ -171,7 +163,7 @@
     if (state.urls.length >= 100) { setStatus(t('limit')); return false; }
     const customName = sources.get(url)?.dataset.personalName;
     if (customName && !state.custom.some(item => item.url === url)) state.custom.push({ name: customName, url });
-    state.urls.push(url); save(t('saved')); return true;
+    state.urls.push(url); save(t('saved'), url); return true;
   }
   function renderPicker() {
     const query = search.value.trim().toLowerCase();
@@ -208,7 +200,7 @@
       if (next < 0 || next >= state.urls.length) return;
       [state.urls[index], state.urls[next]] = [state.urls[next], state.urls[index]];
     }
-    save(action === 'remove' ? t('removed') : '');
+    save(action === 'remove' ? t('removed') : '', url);
     const rows = [...list.querySelectorAll('.favorite-row')];
     const target = action === 'remove' ? rows[Math.min(index, rows.length - 1)] : rows.find(row => row.dataset.favoriteUrl === url);
     const focus = target?.querySelector('[data-favorite-action="' + action + '"]:not(:disabled)');
@@ -236,15 +228,16 @@
     if (state.urls.includes(url)) {
       state.urls = state.urls.filter(value => value !== url);
       state.custom = state.custom.filter(item => item.url !== url);
-      save(t('removed'));
+      save(t('removed'), url);
     } else { add(url); }
     feedback.textContent = status.textContent;
     feedback.classList.add('is-visible');
     window.clearTimeout(feedbackTimer);
     feedbackTimer = window.setTimeout(() => { feedback.classList.remove('is-visible'); feedback.textContent = ''; }, 2200);
-    const current = button.isConnected && button.getClientRects().length ? button :
-      [...document.querySelectorAll('.card-favorite-toggle')].find(item => item.dataset.favoriteUrl === url && item.getClientRects().length);
-    (current || document.querySelector('.favorite-manage'))?.focus({ preventScroll: true });
+    if (!button.isConnected) {
+      const source = sourceStars.get(url)?.find(item => item.getClientRects().length);
+      (source || (document.body.classList.contains('searching') ? document.getElementById('search-input') : document.querySelector('.favorite-manage')))?.focus({ preventScroll: true });
+    }
   });
   const heading = container.closest('.sub-column').querySelector('h3');
   heading.classList.add('has-favorite-manager');
@@ -252,10 +245,13 @@
   manage.type = 'button'; manage.append(icon('star'), node('span', '', t('manage'))); manage.setAttribute('aria-label', t('manage')); manage.title = t('manage');
   manage.addEventListener('click', () => window.DirectoryTools.openSettings('favorites'));
   heading.append(manage);
-  window.PersonalNav = { selectSection, renderPinned, getFavoriteUrls };
-  renderList(); renderPicker(); window.DirectoryTools.refreshRecommendations();
+  window.PersonalNav = { selectSection, syncRecommendations, getFavoriteUrls, getSource: url => sources.get(url) };
+  enhanceCardFavorites(document);
+  window.DirectoryTools.refreshRecommendations();
   window.addEventListener('langchange', () => {
     manage.querySelector('span').textContent = t('manage'); manage.title = t('manage'); manage.setAttribute('aria-label', t('manage'));
-    renderList(); renderPicker(); window.DirectoryTools.refreshRecommendations(); setStatus('');
+    sourceStars.forEach((buttons, url) => buttons.forEach(button => syncStar(button, state.urls.includes(url))));
+    if (settings.classList.contains('show')) { renderList(); renderPicker(); }
+    setStatus('');
   });
 })();
